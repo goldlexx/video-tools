@@ -1,0 +1,143 @@
+name: Deploy GOLDLEXX VIDEO
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Accepted main commit of goldlexx/goldlexx-tools
+        required: false
+        type: string
+        default: ff135091292dfde7d58843b6ce0c1f4d2db63c42
+
+permissions: {}
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pages: read
+    env:
+      SOURCE_SHA: ${{ github.event.inputs.source_sha || 'ff135091292dfde7d58843b6ce0c1f4d2db63c42' }}
+    steps:
+      - name: Require accepted source and successful main checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # The source repository is public; use the authenticated API for rate limits.
+          deadline=$((SECONDS + 4500))
+          for workflow in ci.yml fast-feedback.yml; do
+            while true; do
+              response="$(curl --fail --silent --show-error --retry 3 \
+                -H 'Accept: application/vnd.github+json' \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/goldlexx/goldlexx-tools/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SOURCE_SHA&per_page=5")"
+              state="$(jq -r '.workflow_runs[0].conclusion // .workflow_runs[0].status // "missing"' <<< "$response")"
+              case "$state" in
+                success) echo "PASS $workflow $SOURCE_SHA"; break ;;
+                failure|cancelled|timed_out|action_required|startup_failure|stale|neutral|skipped)
+                  echo "::error::$workflow did not pass: $state"; exit 1 ;;
+              esac
+              if (( SECONDS >= deadline )); then echo "::error::Source CI wait expired"; exit 1; fi
+              echo "Waiting for $workflow: $state"
+              sleep 30
+            done
+          done
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v6
+      - name: Verify configured hostname
+        env:
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}
+          PAGES_BASE: ${{ steps.pages.outputs.base_path }}
+        run: |
+          [[ "$PAGES_ORIGIN" == https://video.goldlexx.ru || "$PAGES_ORIGIN" == http://video.goldlexx.ru ]]
+          [[ -z "$PAGES_BASE" || "$PAGES_BASE" == / ]]
+      - name: Checkout exact VIDEO source
+        uses: actions/checkout@v6
+        with:
+          repository: goldlexx/goldlexx-tools
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build and verify VIDEO
+        shell: bash
+        run: |
+          export GITHUB_SHA="$SOURCE_SHA"
+          node scripts/build-video.mjs
+          node qa/video/v0-build.mjs
+          jq -e --arg sha "$SOURCE_SHA" '.sourceSha == $sha and .direction == "video" and .production == true' dist-video/build-info.json
+          printf 'Source SHA: `%s`\n\n38 RU/EN pages, production sitemap, offline cache and notices verified.\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist-video
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy VIDEO
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+  verify-production:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: ${{ github.event.inputs.source_sha || 'ff135091292dfde7d58843b6ce0c1f4d2db63c42' }}
+      SITE: https://video.goldlexx.ru
+    steps:
+      - name: Verify exact release and all 38 public pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/video-live"
+          mkdir -p "$root"
+          fetch() {
+            curl --fail --silent --show-error --location --retry 8 --retry-all-errors --retry-delay 5 --max-time 30 "$SITE$1" --output "$2"
+          }
+          for attempt in $(seq 1 20); do
+            if fetch /build-info.json "$root/info.json" && jq -e --arg sha "$SOURCE_SHA" '.sourceSha == $sha and .direction == "video" and .production == true' "$root/info.json"; then break; fi
+            sleep 10
+          done
+          jq -e --arg sha "$SOURCE_SHA" '.sourceSha == $sha and .direction == "video" and .production == true' "$root/info.json"
+          for lang in ru en; do
+            prefix=""
+            if [[ "$lang" == en ]]; then prefix="/en"; fi
+            for route in '' inspector converter compressor trimmer cropper resizer rotator mute frames video-to-gif gif-to-video reverse photo-to-video loop merge speed add-audio split; do
+              path="$prefix/"
+              if [[ -n "$route" ]]; then path="$prefix/$route/"; fi
+              fetch "$path" "$root/page.html"
+              grep -Fq "<html lang=\"$lang\"" "$root/page.html"
+              grep -Fq "rel=\"canonical\" href=\"$SITE$path\"" "$root/page.html"
+              echo "PASS $path"
+            done
+          done
+          for path in /sw.js /sitemap.xml /robots.txt /THIRD-PARTY-NOTICES.txt; do
+            fetch "$path" "$root/$(basename "$path")"
+            echo "PASS $path"
+          done
+          grep -Fq 'goldlexx-video-' "$root/sw.js"
+          echo "VIDEO production verified for $SOURCE_SHA"
