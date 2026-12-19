@@ -8,9 +8,8 @@ on:
     inputs:
       source_sha:
         description: Accepted main commit of goldlexx/goldlexx-tools
-        required: false
+        required: true
         type: string
-        default: 1cadb18f2c8b7fa3552958e903da14e7ab8ca375
 
 permissions: {}
 concurrency:
@@ -19,13 +18,14 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
       pages: read
     env:
-      SOURCE_SHA: ${{ github.event.inputs.source_sha || '1cadb18f2c8b7fa3552958e903da14e7ab8ca375' }}
+      SOURCE_SHA: ${{ github.event_name == 'push' && '2e0817e2af4ed0fc23725a3d01b13596121d4eee' || inputs.source_sha }}
     steps:
       - name: Require accepted source and successful main checks
         env:
@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      SOURCE_SHA: ${{ github.event.inputs.source_sha || '1cadb18f2c8b7fa3552958e903da14e7ab8ca375' }}
+      SOURCE_SHA: ${{ github.event_name == 'push' && '2e0817e2af4ed0fc23725a3d01b13596121d4eee' || inputs.source_sha }}
       SITE: https://video.goldlexx.ru
     steps:
       - name: Verify exact release and all 38 public pages
