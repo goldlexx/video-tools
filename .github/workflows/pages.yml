@@ -83,6 +83,20 @@ jobs:
           node qa/video/v0-build.mjs
           jq -e --arg sha "$SOURCE_SHA" '.sourceSha == $sha and .direction == "video" and .production == true' dist-video/build-info.json
           printf 'Source SHA: `%s`\n\n38 RU/EN pages, production sitemap, offline cache and notices verified.\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Include exact site ownership proof files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-video
+          test ! -e 'google0189880190f5cf63.html'
+          test ! -L 'google0189880190f5cf63.html'
+          printf '%s' 'Z29vZ2xlLXNpdGUtdmVyaWZpY2F0aW9uOiBnb29nbGUwMTg5ODgwMTkwZjVjZjYzLmh0bWw=' | base64 --decode > 'google0189880190f5cf63.html'
+          printf '%s  %s\n' 'f84e7346ff337de7b439b529ae0730f473b6a04f1f3e4d87859a10e7e8e26917' 'google0189880190f5cf63.html' | sha256sum --check -
+          test ! -e 'yandex_48cd5982015c708c.html'
+          test ! -L 'yandex_48cd5982015c708c.html'
+          printf '%s' 'PGh0bWw+CiAgICA8aGVhZD4KICAgICAgICA8bWV0YSBodHRwLWVxdWl2PSJDb250ZW50LVR5cGUiIGNvbnRlbnQ9InRleHQvaHRtbDsgY2hhcnNldD1VVEYtOCI+CiAgICA8L2hlYWQ+CiAgICA8Ym9keT5WZXJpZmljYXRpb246IDQ4Y2Q1OTgyMDE1YzcwOGM8L2JvZHk+CjwvaHRtbD4=' | base64 --decode > 'yandex_48cd5982015c708c.html'
+          printf '%s  %s\n' 'e3b59c3b5d7fdce461429e1ab79cfb0dfff0a4b36a680532b84d6f79e8e74a68' 'yandex_48cd5982015c708c.html' | sha256sum --check -
+
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist-video
